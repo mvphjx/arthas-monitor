@@ -1,4 +1,4 @@
-# arthas-monitor 1.0.2（Java 8 单 jar，Linux / Windows）
+# arthas-monitor 1.0.3（Java 8 单 jar，Linux / Windows）
 
 按业务监听端口发现 JVM，动态附加 Arthas 3.7.1，按 watchpoints 下发方法级性能监控（`monitor/trace/watch/stack`）。
 **按需执行的检测工具**：无常驻进程、不注册服务；附加后后台任务由目标 JVM 内的 Arthas 托管并持续写日志。业务 JVM 重启/发版后重新执行一次 `start` 即可。
@@ -72,6 +72,31 @@ bin\monitor.bat stop
 
 启用 `arthas.username` / `arthas.password` 后，浏览器会弹出 Basic Auth 登录框（`401` + `WWW-Authenticate: Basic realm="arthas webconsole"`）；`status` 命令也会打印每个目标对应的控制台入口。
 
+`./bin/monitor.sh status` 输出示例：
+
+```
+arthas-monitor 1.0.3  运行状态（按需执行，不常驻）
+主机: 192.168.131.23    目录: /HSHT/Service/arthas-monitor    Web 认证: admin（Basic Auth）    已附加: 3/3
+
+目标   PID      业务端口  Arthas端口(telnet/http)  状态
+-----  -------  --------  ----------------------  ------
+jboss  1882997  7940      3659 / 8540             已附加
+web    2083116  7950      3658 / 8550             已附加
+ws     867162   7960      3660 / 8560             已附加
+
+Web 控制台入口（Arthas 3.7.1 必须带 ?port=，否则前端默认连接 8563）
+  jboss  http://192.168.131.23:8540/?port=8540
+  web    http://192.168.131.23:8550/?port=8550
+  ws     http://192.168.131.23:8560/?port=8560
+
+日志
+  jboss  logs/jboss-perf.log  292.6K  最后写入 12-16 15:20:38
+  web    logs/web-perf.log    299.2K  最后写入 12-16 15:18:16
+  ws     logs/ws-perf.log     114.7K  最后写入 12-16 15:20:57
+
+提示: 已附加 3/3；业务 JVM 重启/发版后需重新执行 start 或 restart。
+```
+
 ## 4. 配置（`conf/monitor.properties`）
 
 | 配置 | 默认 | 说明 |
@@ -86,6 +111,7 @@ bin\monitor.bat stop
 | `monitor.waitSeconds` | 90 | start 等待 telnet 端口就绪的超时 |
 | `monitor.runAs` | - | Linux root 执行时切换到的目标 JVM 属主；Windows 忽略 |
 | `monitor.javaHome` | 自动 | 显式指定附着用 JDK；默认优先用目标进程自身的 java（`/proc/<pid>/exe` 或 Windows 进程路径） |
+| `monitor.webHost` | 自动探测 | 可选：`status` 输出的 Web 控制台 URL 使用的主机名/IP（多网卡探测不准时显式指定） |
 | `monitor.log.*` | 30MB / 3000行 / 3份 | 日志超阈值时在未附加/停止状态下轮转 gzip 归档 |
 
 ### Arthas 监听与认证

@@ -15,7 +15,7 @@ import java.util.zip.GZIPOutputStream;
  * 按需执行：discover / doctor / start / stop / restart / status / capture / once / validate / import-legacy
  */
 public class Monitor {
-    static final String VERSION = "1.0.2";
+    static final String VERSION = "1.0.3";
     static final boolean WIN = System.getProperty("os.name", "").toLowerCase(Locale.ROOT).contains("win");
     static File HOME;
     static Config CFG;
@@ -499,6 +499,7 @@ public class Monitor {
     static int cmdStatus(List<String> pos) throws Exception {
         List<Target> ts = selectTargets(pos);
         List<Map<String, Object>> arr = new ArrayList<Map<String, Object>>();
+        String host = hostForUrl();
         int up = 0, exp = 0;
         for (Target t : ts) {
             TargetState st = inspect(t);
@@ -506,48 +507,174 @@ public class Monitor {
             if (st.processAlive) {
                 exp++;
                 if (st.attached) up++;
-                File lf = t.logFile;
-                if (lf.isFile()) {
-                    m.put("logSizeBytes", lf.length());
-                    m.put("logModified", new Date(lf.lastModified()).toString());
-                    try { m.put("logRecent", recentStats(lf)); } catch (Exception ignored) {}
-                }
             }
+            File lf = t.logFile;
+            if (lf != null && lf.isFile()) {
+                m.put("logSizeBytes", lf.length());
+                m.put("logModified", new Date(lf.lastModified()).toString());
+                m.put("logModifiedMillis", lf.lastModified());
+                try { m.put("logRecent", recentStats(lf)); } catch (Exception ignored) {}
+            }
+            m.put("webConsolePath", "/?port=" + t.httpPort);
+            m.put("webConsoleUrl", "http://" + host + ":" + t.httpPort + "/?port=" + t.httpPort);
             arr.add(m);
         }
         Map<String, Object> out = new LinkedHashMap<String, Object>();
         out.put("ok", exp > 0 && up == exp ? true : (up == 0 ? false : "partial"));
         out.put("version", VERSION);
+        out.put("host", host);
+        out.put("home", HOME.getAbsolutePath());
+        out.put("authEnabled", !None(CFG.arthasUsername));
+        out.put("authUser", None(CFG.arthasUsername) ? null : CFG.arthasUsername);
         out.put("attached", up);
         out.put("expected", exp);
         out.put("targets", arr);
         if (JSON_OUT) OUT.println(toJson(out));
         else {
-            OUT.println("[INFO] 运行状态（按端口，按需执行模型）：");
+            boolean auth = !None(CFG.arthasUsername);
+            OUT.println("arthas-monitor " + VERSION + "  运行状态（按需执行，不常驻）");
+            OUT.println("主机: " + host + "    目录: " + HOME.getAbsolutePath() + "    Web 认证: "
+                    + (auth ? CFG.arthasUsername + "（Basic Auth）" : "未启用") + "    已附加: " + up + "/" + exp);
+            OUT.println();
+
+            List<String[]> rows = new ArrayList<String[]>();
+            rows.add(new String[]{"目标", "PID", "业务端口", "Arthas端口(telnet/http)", "状态"});
             for (Map<String, Object> m : arr) {
-                OUT.println("  --- " + m.get("name") + " (业务端口 " + m.get("port") + ") ---");
-                if (Boolean.TRUE.equals(m.get("processAlive"))) {
-                    OUT.println("      PID: " + m.get("pid") + " (alive)");
-                    OUT.println("      Arthas telnet 端口 " + m.get("telnetPort") + ": " + (Boolean.TRUE.equals(m.get("attached")) ? "监听中（agent 已加载）" : "未监听（未附加或已 stop）"));
-                    OUT.println("      Web 控制台: http://<主机>:" + m.get("httpPort") + m.get("webConsolePath") + (None(CFG.arthasUsername) ? "" : "（Basic Auth 用户 " + CFG.arthasUsername + "）")
-                            + "；必须带 ?port=" + m.get("httpPort") + "，否则 Arthas 3.7.1 前端默认连 8563");
-                    if (m.get("logSizeBytes") != null) {
-                        OUT.println("      日志: " + m.get("log") + " (" + humanSize(((Number) m.get("logSizeBytes")).longValue()) + ", 最后写入 " + m.get("logModified") + ")");
-                    } else OUT.println("      日志: 尚未生成");
-                    Object rec = m.get("logRecent");
-                    if (rec instanceof List && !((List<?>) rec).isEmpty()) {
-                        OUT.println("      最近有调用的统计:");
-                        for (Object l : (List<?>) rec) OUT.println("        " + l);
-                    }
-                } else {
-                    OUT.println("      PID: 未发现 (业务端口 " + m.get("port") + " 无进程监听)");
-                }
+                boolean alive = Boolean.TRUE.equals(m.get("processAlive"));
+                boolean attached = Boolean.TRUE.equals(m.get("attached"));
+                rows.add(new String[]{
+                        String.valueOf(m.get("name")),
+                        alive && m.get("pid") != null ? String.valueOf(m.get("pid")) : "-",
+                        String.valueOf(m.get("port")),
+                        m.get("telnetPort") + " / " + m.get("httpPort"),
+                        !alive ? "未运行" : (attached ? "已附加" : "未附加")
+                });
             }
-            OUT.println("[INFO] 已附加 " + up + "/" + exp + "（业务 JVM 重启/发版后需重新执行 start）");
+            OUT.print(formatTable(rows));
+
+            int nameW = 4;
+            for (Map<String, Object> m : arr) nameW = Math.max(nameW, displayWidth(String.valueOf(m.get("name"))));
+
+            OUT.println();
+            OUT.println("Web 控制台入口（Arthas 3.7.1 必须带 ?port=，否则前端默认连接 8563）");
+            for (Map<String, Object> m : arr) {
+                boolean alive = Boolean.TRUE.equals(m.get("processAlive"));
+                boolean attached = Boolean.TRUE.equals(m.get("attached"));
+                String suffix = !alive ? " （业务未运行）" : (attached ? "" : " （未附加，执行 start 后可用）");
+                OUT.println("  " + padRight(String.valueOf(m.get("name")), nameW) + "  " + m.get("webConsoleUrl") + suffix);
+            }
+
+            List<String[]> logRows = new ArrayList<String[]>();
+            String homePrefix = HOME.getAbsolutePath();
+            for (Map<String, Object> m : arr) {
+                String rel = m.get("log") == null ? "" : String.valueOf(m.get("log"));
+                if (!None(rel) && rel.startsWith(homePrefix)) {
+                    rel = rel.substring(homePrefix.length());
+                    while (rel.startsWith(File.separator) || rel.startsWith("/") || rel.startsWith("\\")) rel = rel.substring(1);
+                    rel = rel.replace('\\', '/');
+                }
+                String info;
+                if (m.get("logSizeBytes") != null) {
+                    String tm = m.get("logModifiedMillis") != null
+                            ? new SimpleDateFormat("MM-dd HH:mm:ss").format(new Date(((Number) m.get("logModifiedMillis")).longValue())) : "";
+                    info = humanSize(((Number) m.get("logSizeBytes")).longValue()) + "  最后写入 " + tm;
+                } else {
+                    info = Boolean.TRUE.equals(m.get("processAlive")) ? "尚未生成" : "-";
+                }
+                logRows.add(new String[]{String.valueOf(m.get("name")), rel, info});
+            }
+            OUT.println();
+            OUT.println("日志");
+            int laW = 4, lpW = 4;
+            for (String[] r : logRows) {
+                laW = Math.max(laW, displayWidth(r[0]));
+                lpW = Math.max(lpW, displayWidth(r[1]));
+            }
+            for (String[] r : logRows) {
+                OUT.println("  " + padRight(r[0], laW) + "  " + padRight(r[1], lpW) + "  " + r[2]);
+            }
+            OUT.println();
+            if (exp == 0) OUT.println("提示: 未发现正在运行的目标（配置的业务端口无进程监听）。");
+            else if (up < exp) OUT.println("提示: 已附加 " + up + "/" + exp + "，有目标未附加；执行 start 可附加。业务 JVM 重启/发版后需重新执行 start 或 restart。");
+            else OUT.println("提示: 已附加 " + up + "/" + exp + "；业务 JVM 重启/发版后需重新执行 start 或 restart。");
         }
         if (exp == 0) return 1;
         if (up == exp) return 0;
         return 2;
+    }
+
+    static String formatTable(List<String[]> rows) {
+        if (rows.isEmpty()) return "";
+        int n = rows.get(0).length;
+        int[] w = new int[n];
+        for (String[] r : rows) for (int i = 0; i < n && i < r.length; i++) w[i] = Math.max(w[i], displayWidth(r[i]));
+        StringBuilder sb = new StringBuilder();
+        for (int ri = 0; ri < rows.size(); ri++) {
+            String[] r = rows.get(ri);
+            StringBuilder line = new StringBuilder();
+            for (int i = 0; i < n; i++) {
+                if (i > 0) line.append("  ");
+                String cell = i < r.length ? r[i] : "";
+                if (i == n - 1) line.append(cell);
+                else line.append(padRight(cell, w[i]));
+            }
+            sb.append(line.toString().replaceAll(" +$", "")).append('\n');
+            if (ri == 0) {
+                StringBuilder sep = new StringBuilder();
+                for (int i = 0; i < n; i++) {
+                    if (i > 0) sep.append("  ");
+                    for (int k = 0; k < w[i]; k++) sep.append('-');
+                }
+                sb.append(sep).append('\n');
+            }
+        }
+        return sb.toString();
+    }
+
+    static int displayWidth(String s) {
+        if (s == null) return 0;
+        int w = 0;
+        for (int i = 0; i < s.length(); i++) {
+            char c = s.charAt(i);
+            if (c >= 0x1100 && (c <= 0x115f || (c >= 0x2e80 && c <= 0xa4cf) || (c >= 0xac00 && c <= 0xd7a3)
+                    || (c >= 0xf900 && c <= 0xfaff) || (c >= 0xfe30 && c <= 0xfe6f)
+                    || (c >= 0xff00 && c <= 0xff60) || (c >= 0xffe0 && c <= 0xffe6))) w += 2;
+            else w += 1;
+        }
+        return w;
+    }
+
+    static String padRight(String s, int width) {
+        if (s == null) s = "";
+        StringBuilder sb = new StringBuilder(s);
+        for (int i = displayWidth(s); i < width; i++) sb.append(' ');
+        return sb.toString();
+    }
+
+    static String hostForUrl() {
+        if (CFG != null && !None(CFG.webHost)) return CFG.webHost.trim();
+        if (CFG != null && !None(CFG.arthasIp)) {
+            String ip = CFG.arthasIp.trim();
+            if (!"0.0.0.0".equals(ip) && !"::".equals(ip) && !"127.0.0.1".equals(ip) && !"localhost".equalsIgnoreCase(ip)) return ip;
+        }
+        try {
+            Enumeration<NetworkInterface> nis = NetworkInterface.getNetworkInterfaces();
+            while (nis != null && nis.hasMoreElements()) {
+                NetworkInterface ni = nis.nextElement();
+                try { if (!ni.isUp() || ni.isLoopback()) continue; } catch (Exception e) { continue; }
+                String nm = ni.getName() == null ? "" : ni.getName().toLowerCase(Locale.ROOT);
+                if (nm.startsWith("docker") || nm.startsWith("veth") || nm.startsWith("virbr") || nm.startsWith("br-")
+                        || nm.startsWith("tun") || nm.startsWith("tap") || nm.startsWith("lo")) continue;
+                Enumeration<InetAddress> as = ni.getInetAddresses();
+                while (as != null && as.hasMoreElements()) {
+                    InetAddress a = as.nextElement();
+                    if (!(a instanceof Inet4Address) || a.isLoopbackAddress() || a.isLinkLocalAddress()) continue;
+                    String h = a.getHostAddress();
+                    if (!None(h) && !h.startsWith("127.")) return h;
+                }
+            }
+        } catch (Throwable ignored) {}
+        return "127.0.0.1";
     }
 
     static int cmdCapture(List<String> pos) throws Exception {
@@ -902,6 +1029,7 @@ public class Monitor {
         String runAs = "";
         String javaHome = "";
         String arthasIp = "127.0.0.1";
+        String webHost = "";
         String arthasUsername = "";
         String arthasPassword = "";
         int waitSeconds = 90;
@@ -922,6 +1050,7 @@ public class Monitor {
             c.runAs = strProp(p, "monitor.runAs", strProp(p, "RUN_AS_USER", ""));
             c.javaHome = strProp(p, "monitor.javaHome", strProp(p, "JAVA_HOME", ""));
             c.arthasIp = strProp(p, "monitor.arthas.ip", strProp(p, "arthas.ip", "127.0.0.1"));
+            c.webHost = strProp(p, "monitor.webHost", "");
             c.arthasUsername = strProp(p, "monitor.arthas.username", strProp(p, "arthas.username", ""));
             c.arthasPassword = strProp(p, "monitor.arthas.password", strProp(p, "arthas.password", ""));
             if (None(c.arthasIp)) c.arthasIp = "127.0.0.1";
