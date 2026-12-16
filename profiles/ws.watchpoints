@@ -1,0 +1,36 @@
+###############################################################################
+# WS Tomcat (abisws) 监控点 —— 对外接入层（C/S 客户端、移动端走的 net 协议）
+# 格式：类型|类全限定名|方法名|条件/表达式|说明
+#   monitor 的第 4 段是**额外参数**，用它单独指定统计周期：-c 120 = 每 120 秒打一次表。
+#     入口方法留空（用 conf/monitor.conf 的 MONITOR_INTERVAL=30）保证响应及时；
+#     子步骤 / 低频方法写 -c 60 或 -c 120，空表（total=0）会大幅减少，日志也涨得慢。
+#
+# 现场部署的 WS 应用是 com.hisign.pu.abis.ws.* 包（注意与源码里的
+# com.hisign.pu.ws.* 包不同 —— 现场以部署包为准，2026-12-14 用 Arthas sm 核对）：
+#   A. 登录：/session/{ot}/{oc}  -> AbisSessionWS.process
+#                            -> AbisSessionService.Login  (userMgr.login 转发 JBoss)
+#   B. 通用列表检索：/jdbcschtmpl/{ot}/{oc} -> AbisSchTmplWS.process
+#                            -> AbisSchTmplService.search (schMgr.select 转发 JBoss)
+#
+# 选点原则：这里监控 **Controller.process**（Spring 单例，随应用启动加载，一定命中），
+#   不监控 worker 层的 XxxService —— 它们是「每次请求 new 一个」，首次请求才会加载，
+#   attach 时若还没加载，Arthas 会报 Affect(class count: 0 而静默不生效。
+#   例外是 AbisSessionService：现场实测 attach 时该类已加载（连接处理时创建并复用），
+#   所以登录额外加了它的 Login 方法，能直接看到「WS 转发后端登录」这一段的耗时。
+###############################################################################
+
+# ============ A. 登录 / 会话 ============
+# 1) WS 会话入口（登录、心跳、注销、校验 sid 都走这里；心跳频繁属正常）
+monitor|com.hisign.pu.abis.ws.service.AbisSessionWS|process||WS 会话入口 process 周期统计
+# 2) WS 会话入口慢调用链路
+trace|com.hisign.pu.abis.ws.service.AbisSessionWS|process|#cost>300|WS 会话慢链路
+# 3) WS 登录实现（转发后端 JBoss 的登录，慢则说明 WS->JBoss 段或后端认证慢）
+monitor|com.hisign.pu.abis.ws.worker.AbisSessionService|Login|-c 120|WS 登录 Login 周期统计
+# 4) WS 登录慢调用链路
+trace|com.hisign.pu.abis.ws.worker.AbisSessionService|Login|#cost>300|WS 登录慢链路
+
+# ============ B. 通用列表检索 ============
+# 5) WS 通用检索入口（客户端列表检索、云搜表格走 /jdbcschtmpl）
+monitor|com.hisign.pu.abis.ws.service.AbisSchTmplWS|process||WS 通用检索入口 process 周期统计
+# 6) WS 通用检索慢调用链路（含反序列化模板、schMgr.select 往返、行集序列化）
+trace|com.hisign.pu.abis.ws.service.AbisSchTmplWS|process|#cost>300|WS 检索慢链路

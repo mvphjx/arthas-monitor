@@ -1,0 +1,19 @@
+# 构建中间产物
+/build/
+
+# 运行时目录与日志
+/logs/
+/run/
+/data/
+*.log
+*.hprof
+
+# 发行压缩包（由构建/打包生成，不随源码跟踪）
+/release/
+
+# 编辑器与系统文件
+.idea/
+.vscode/
+*.iml
+.DS_Store
+Thumbs.db
