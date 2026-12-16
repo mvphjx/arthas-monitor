@@ -1,4 +1,4 @@
-# arthas-monitor 1.0.3（Java 8 单 jar，Linux / Windows）
+# arthas-monitor 1.1.0（Java 8 单 jar，Linux / Windows）
 
 按业务监听端口发现 JVM，动态附加 Arthas 3.7.1，按 watchpoints 下发方法级性能监控（`monitor/trace/watch/stack`）。
 **按需执行的检测工具**：无常驻进程、不注册服务；附加后后台任务由目标 JVM 内的 Arthas 托管并持续写日志。业务 JVM 重启/发版后重新执行一次 `start` 即可。
@@ -20,7 +20,7 @@ arthas-monitor/
 ├── lib/arthas-monitor.jar        控制器（Java 8）
 ├── lib/arthas/                   Arthas 3.7.1 离线包
 ├── conf/monitor.properties       主配置
-├── profiles/<目标>.watchpoints   监控点（开发维护）
+├── profiles/<目标>.watchpoints   监控点 + 顶部 #@ 目标元数据（端口/启用，开发维护）
 ├── logs/<目标>-perf.log          采集结果（Arthas 原生输出，持续追加）
 ├── logs/archive/                 超阈值轮转的 gzip 归档
 └── run/<目标>.attach.log|.commands.txt   会话排障
@@ -62,9 +62,25 @@ bin\monitor.bat stop
 
 目标可写业务端口或名称（如 `7940` / `jboss`），省略表示全部。退出码：`0` 成功；`1` 失败；`2` status 部分附加。
 
+### 目标发现与 profiles 元数据（v1.1.0+）
+
+默认 `monitor.targets=auto`：扫描 `profiles/*.watchpoints`，**每个文件即一个目标**（文件名 = 目标名）。目标的行为由文件顶部的 `#@` 元数据指令声明：
+
+```
+#@port=7940         # 业务使用端口（用于按监听端口发现 JVM，必填）
+#@telnetPort=3659   # Arthas telnet 监听端口
+#@httpPort=8540     # Arthas HTTP 控制台端口
+#@enabled=true      # 是否启用；false 时跳过该目标，status 标注“已禁用”
+```
+
+- **新增监控服务**：新建 `profiles/<服务名>.watchpoints`，顶部写上 `#@port=<业务端口>` 等即可（按需 `#@telnetPort` / `#@httpPort`；不写则从默认起点自动分配），然后 `validate` / `doctor` / `start`，无需改 `conf/monitor.properties`。
+- **临时停用某目标**：把该文件 `#@enabled=false`；`start/stop/restart/capture/once` 会拒绝执行并提示，`validate/doctor/status` 仍可查看（doctor 仅做 watchpoints 校验）。
+- **优先级**：`monitor.targets` 与 `target.<名称>.arthas.telnetPort/httpPort` 显式项 > profile 元数据 > 自动分配。若在 `monitor.targets` 只写名称（如 `jboss web`），端口全部取自对应 profile。
+- 端口冲突校验（Arthas 端口彼此、与业务端口、JDWP 7949/7959/8787）仅对启用目标执行；`status --json` 目标项新增 `enabled` 字段，顶层新增 `disabled` 数量。
+
 ### Web 控制台访问
 
-多个目标时各目标的 Arthas HTTP 端口不同（由 `target.<名称>.arthas.httpPort` 分配）。**Arthas 3.7.1 控制台前端默认连接 8563 端口**（代码中硬编码，忽略地址栏里的端口），直接打开 `http://主机:8564/` 时页面实际连的是 `主机:8563` 上的目标，会看到错误 PID。必须显式带 `?port=` 查询参数：
+多个目标时各目标的 Arthas HTTP 端口不同（由 profile 元数据 `#@httpPort` 或 `target.<名称>.arthas.httpPort` 分配）。**Arthas 3.7.1 控制台前端默认连接 8563 端口**（代码中硬编码，忽略地址栏里的端口），直接打开 `http://主机:8564/` 时页面实际连的是 `主机:8563` 上的目标，会看到错误 PID。必须显式带 `?port=` 查询参数：
 
 - web（httpPort=8550）：`http://<主机>:8550/?port=8550`
 - jboss（httpPort=8540）：`http://<主机>:8540/?port=8540`
@@ -75,7 +91,7 @@ bin\monitor.bat stop
 `./bin/monitor.sh status` 输出示例：
 
 ```
-arthas-monitor 1.0.3  运行状态（按需执行，不常驻）
+arthas-monitor 1.1.0  运行状态（按需执行，不常驻）
 主机: 192.168.131.23    目录: /HSHT/Service/arthas-monitor    Web 认证: admin（Basic Auth）    已附加: 3/3
 
 目标   PID      业务端口  Arthas端口(telnet/http)  状态
@@ -101,8 +117,8 @@ Web 控制台入口（Arthas 3.7.1 必须带 ?port=，否则前端默认连接 8
 
 | 配置 | 默认 | 说明 |
 |---|---|---|
-| `monitor.targets` | - | `业务端口:名称[:profile]` 空格分隔；名称决定 watchpoints 与日志文件名 |
-| `target.<名称>.arthas.telnetPort` / `.httpPort` | 自动分配 | 每目标必须不同；不写时从 3658/8563 起自动选择未占用端口并校验与业务/JDWP 冲突 |
+| `monitor.targets` | `auto` | `auto` 或留空：自动扫描 `profiles/*.watchpoints`（文件名=目标名）；也可显式写 `业务端口:名称[:profile]` 或只写名称（端口取自 profile 元数据）；显式项优先于元数据 |
+| `target.<名称>.arthas.telnetPort` / `.httpPort` | profile 元数据 | 可选覆盖 `#@telnetPort` / `#@httpPort`；都没有时从 3658/8563 起自动选择未占用端口并校验冲突（仅启用目标） |
 | `monitor.interval` | 30 | monitor 默认统计周期（秒）；watchpoint 第 4 段可写 `-c 120` 覆盖 |
 | `monitor.excludeClassPattern` | `*EnhancerBySpringCGLIB*` | 排除 Spring 代理，避免重复统计 |
 | `monitor.backgroundLimit` | 1000 | 后台 trace/watch/stack 最大捕获次数（`-n`） |
@@ -128,7 +144,7 @@ Web 控制台入口（Arthas 3.7.1 必须带 ?port=，否则前端默认连接 8
 
 ## 5. Watchpoints（由开发人员维护）
 
-`profiles/<profile>.watchpoints`，每行：
+`profiles/<profile>.watchpoints`：顶部用 `#@port=` / `#@telnetPort=` / `#@httpPort=` / `#@enabled=` 元数据声明目标信息（见上节）；监控点每行格式：
 
 ```
 类型|类全限定名|方法名|条件/表达式|说明

@@ -5,6 +5,8 @@
 *.md text eol=lf
 *.properties text eol=lf
 *.java text eol=lf
+*.watchpoints text eol=lf
+VERSION text eol=lf
 
 # 二进制文件
 *.jar binary

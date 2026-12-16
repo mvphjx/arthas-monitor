@@ -15,7 +15,7 @@ import java.util.zip.GZIPOutputStream;
  * 按需执行：discover / doctor / start / stop / restart / status / capture / once / validate / import-legacy
  */
 public class Monitor {
-    static final String VERSION = "1.0.3";
+    static final String VERSION = "1.1.0";
     static final boolean WIN = System.getProperty("os.name", "").toLowerCase(Locale.ROOT).contains("win");
     static File HOME;
     static Config CFG;
@@ -124,12 +124,13 @@ public class Monitor {
         OUT.println("  help | version");
         OUT.println();
         OUT.println("目标: 业务端口或名称（如 7940 / jboss）；省略表示全部。--json 输出单一 JSON。");
+        OUT.println("目标元数据: 默认读取 profiles/*.watchpoints 顶部的 #@port / #@telnetPort / #@httpPort / #@enabled（monitor.targets=auto 自动发现）。");
     }
 
     // ==================== 命令实现 ====================
 
     static int cmdValidate(List<String> pos) throws Exception {
-        List<Target> ts = selectTargets(pos);
+        List<Target> ts = selectTargets(pos, true);
         List<Map<String, Object>> arr = new ArrayList<Map<String, Object>>();
         boolean ok = true;
         for (Target t : ts) {
@@ -140,7 +141,9 @@ public class Monitor {
             List<String> errs = new ArrayList<String>();
             List<String> warns = new ArrayList<String>();
             List<WP> wps = loadWatchpoints(t, errs, warns);
+            warns.addAll(t.metaWarnings);
             m.put("ok", errs.isEmpty());
+            m.put("enabled", t.enabled);
             m.put("entries", wps.size());
             m.put("errors", errs);
             m.put("warnings", warns);
@@ -154,7 +157,9 @@ public class Monitor {
         if (JSON_OUT) OUT.println(toJson(out));
         else {
             for (Map<String, Object> m : arr) {
-                OUT.println((Boolean.TRUE.equals(m.get("ok")) ? "[OK]   " : "[FAIL] ") + m.get("name") + " (" + m.get("port") + ") watchpoints=" + m.get("watchpoints") + " entries=" + m.get("entries"));
+                OUT.println((Boolean.TRUE.equals(m.get("ok")) ? "[OK]   " : "[FAIL] ") + m.get("name") + " (" + m.get("port") + ")"
+                        + (Boolean.TRUE.equals(m.get("enabled")) ? "" : "（已禁用）")
+                        + " watchpoints=" + m.get("watchpoints") + " entries=" + m.get("entries"));
                 for (Object e : (List<?>) m.get("errors")) OUT.println("   ERROR: " + e);
                 for (Object w : (List<?>) m.get("warnings")) OUT.println("   WARN : " + w);
             }
@@ -189,16 +194,35 @@ public class Monitor {
     }
 
     static int cmdDoctor(List<String> pos) throws Exception {
-        List<Target> ts = selectTargets(pos);
+        List<Target> ts = selectTargets(pos, true);
         List<Map<String, Object>> arr = new ArrayList<Map<String, Object>>();
         boolean anyError = false;
         for (Target t : ts) {
-            TargetState st = inspect(t);
-            List<Map<String, Object>> issues = new ArrayList<Map<String, Object>>();
-            addIssue(issues, "info", "watchpoints=" + t.wpFile.getAbsolutePath());
             List<String> werrs = new ArrayList<String>();
             List<String> warns = new ArrayList<String>();
             List<WP> wps = loadWatchpoints(t, werrs, warns);
+            warns.addAll(t.metaWarnings);
+            if (!t.enabled) {
+                List<Map<String, Object>> issues = new ArrayList<Map<String, Object>>();
+                addIssue(issues, "info", "watchpoints=" + t.wpFile.getAbsolutePath());
+                for (String e : werrs) addIssue(issues, "error", "watchpoints: " + e);
+                for (String w : warns) addIssue(issues, "warn", "watchpoints: " + w);
+                addIssue(issues, "info", "watchpoints 条目数=" + wps.size());
+                addIssue(issues, "info", "目标已禁用（#@enabled=false），跳过运行时检查");
+                boolean hasErr = !werrs.isEmpty();
+                if (hasErr) anyError = true;
+                TargetState dst = new TargetState();
+                dst.target = t;
+                dst.jdk = null;
+                Map<String, Object> m = dst.toMap(true);
+                m.put("issues", issues);
+                m.put("ok", !hasErr);
+                arr.add(m);
+                continue;
+            }
+            TargetState st = inspect(t);
+            List<Map<String, Object>> issues = new ArrayList<Map<String, Object>>();
+            addIssue(issues, "info", "watchpoints=" + t.wpFile.getAbsolutePath());
             for (String e : werrs) addIssue(issues, "error", "watchpoints: " + e);
             for (String w : warns) addIssue(issues, "warn", "watchpoints: " + w);
             addIssue(issues, "info", "watchpoints 条目数=" + wps.size());
@@ -232,7 +256,7 @@ public class Monitor {
             if (t.telnetPort == t.httpPort) addIssue(issues, "error", "Arthas telnet 与 http 端口相同: " + t.telnetPort);
             if (t.telnetPort == t.port || t.httpPort == t.port) addIssue(issues, "error", "Arthas 端口与业务端口冲突");
             for (Target o : CFG.targets) {
-                if (o == t) continue;
+                if (o == t || !o.enabled) continue;
                 if (o.port == t.telnetPort || o.port == t.httpPort || o.telnetPort == t.telnetPort || o.httpPort == t.httpPort || o.telnetPort == t.httpPort || o.httpPort == t.telnetPort) {
                     if (o.telnetPort == t.telnetPort || o.httpPort == t.httpPort || o.telnetPort == t.httpPort || o.httpPort == t.telnetPort)
                         addIssue(issues, "error", "Arthas 端口与目标 " + o.name + " 冲突");
@@ -263,7 +287,8 @@ public class Monitor {
         else {
             OUT.println("[INFO] home=" + HOME + "  os=" + System.getProperty("os.name") + "  java=" + System.getProperty("java.version"));
             for (Map<String, Object> m : arr) {
-                OUT.println("--- " + m.get("name") + " (端口 " + m.get("port") + ") --- " + (Boolean.TRUE.equals(m.get("ok")) ? "OK" : "存在问题"));
+                OUT.println("--- " + m.get("name") + " (端口 " + m.get("port") + ") --- " + (Boolean.TRUE.equals(m.get("ok")) ? "OK" : "存在问题")
+                        + (Boolean.TRUE.equals(m.get("enabled")) ? "" : "（已禁用）"));
                 for (Object io : (List<?>) m.get("issues")) {
                     @SuppressWarnings("unchecked") Map<String, Object> im = (Map<String, Object>) io;
                     String lv = String.valueOf(im.get("level")).toUpperCase(Locale.ROOT);
@@ -497,26 +522,41 @@ public class Monitor {
     }
 
     static int cmdStatus(List<String> pos) throws Exception {
-        List<Target> ts = selectTargets(pos);
+        List<Target> ts = selectTargets(pos, true);
         List<Map<String, Object>> arr = new ArrayList<Map<String, Object>>();
         String host = hostForUrl();
-        int up = 0, exp = 0;
+        int up = 0, exp = 0, disabled = 0;
         for (Target t : ts) {
-            TargetState st = inspect(t);
-            Map<String, Object> m = st.toMap(false);
-            if (st.processAlive) {
-                exp++;
-                if (st.attached) up++;
+            Map<String, Object> m;
+            if (t.enabled) {
+                TargetState st = inspect(t);
+                m = st.toMap(false);
+                if (st.processAlive) {
+                    exp++;
+                    if (st.attached) up++;
+                }
+                File lf = t.logFile;
+                if (lf != null && lf.isFile()) {
+                    m.put("logSizeBytes", lf.length());
+                    m.put("logModified", new Date(lf.lastModified()).toString());
+                    m.put("logModifiedMillis", lf.lastModified());
+                    try { m.put("logRecent", recentStats(lf)); } catch (Exception ignored) {}
+                }
+            } else {
+                disabled++;
+                TargetState st = new TargetState();
+                st.target = t;
+                st.jdk = null;
+                m = st.toMap(false);
             }
-            File lf = t.logFile;
-            if (lf != null && lf.isFile()) {
-                m.put("logSizeBytes", lf.length());
-                m.put("logModified", new Date(lf.lastModified()).toString());
-                m.put("logModifiedMillis", lf.lastModified());
-                try { m.put("logRecent", recentStats(lf)); } catch (Exception ignored) {}
+            m.put("enabled", t.enabled);
+            if (t.httpPort > 0) {
+                m.put("webConsolePath", "/?port=" + t.httpPort);
+                m.put("webConsoleUrl", "http://" + host + ":" + t.httpPort + "/?port=" + t.httpPort);
+            } else {
+                m.put("webConsolePath", null);
+                m.put("webConsoleUrl", null);
             }
-            m.put("webConsolePath", "/?port=" + t.httpPort);
-            m.put("webConsoleUrl", "http://" + host + ":" + t.httpPort + "/?port=" + t.httpPort);
             arr.add(m);
         }
         Map<String, Object> out = new LinkedHashMap<String, Object>();
@@ -528,26 +568,31 @@ public class Monitor {
         out.put("authUser", None(CFG.arthasUsername) ? null : CFG.arthasUsername);
         out.put("attached", up);
         out.put("expected", exp);
+        out.put("disabled", disabled);
         out.put("targets", arr);
         if (JSON_OUT) OUT.println(toJson(out));
         else {
             boolean auth = !None(CFG.arthasUsername);
             OUT.println("arthas-monitor " + VERSION + "  运行状态（按需执行，不常驻）");
             OUT.println("主机: " + host + "    目录: " + HOME.getAbsolutePath() + "    Web 认证: "
-                    + (auth ? CFG.arthasUsername + "（Basic Auth）" : "未启用") + "    已附加: " + up + "/" + exp);
+                    + (auth ? CFG.arthasUsername + "（Basic Auth）" : "未启用") + "    已附加: " + up + "/" + exp
+                    + (disabled > 0 ? "    已禁用: " + disabled : ""));
             OUT.println();
 
             List<String[]> rows = new ArrayList<String[]>();
             rows.add(new String[]{"目标", "PID", "业务端口", "Arthas端口(telnet/http)", "状态"});
             for (Map<String, Object> m : arr) {
+                boolean enabled = !Boolean.FALSE.equals(m.get("enabled"));
                 boolean alive = Boolean.TRUE.equals(m.get("processAlive"));
                 boolean attached = Boolean.TRUE.equals(m.get("attached"));
+                String state = !enabled ? "已禁用" : (!alive ? "未运行" : (attached ? "已附加" : "未附加"));
+                Object tp = m.get("telnetPort"), hp = m.get("httpPort");
                 rows.add(new String[]{
                         String.valueOf(m.get("name")),
-                        alive && m.get("pid") != null ? String.valueOf(m.get("pid")) : "-",
+                        enabled && alive && m.get("pid") != null ? String.valueOf(m.get("pid")) : "-",
                         String.valueOf(m.get("port")),
-                        m.get("telnetPort") + " / " + m.get("httpPort"),
-                        !alive ? "未运行" : (attached ? "已附加" : "未附加")
+                        (tp == null ? "-" : tp) + " / " + (hp == null ? "-" : hp),
+                        state
                 });
             }
             OUT.print(formatTable(rows));
@@ -555,46 +600,64 @@ public class Monitor {
             int nameW = 4;
             for (Map<String, Object> m : arr) nameW = Math.max(nameW, displayWidth(String.valueOf(m.get("name"))));
 
-            OUT.println();
-            OUT.println("Web 控制台入口（Arthas 3.7.1 必须带 ?port=，否则前端默认连接 8563）");
-            for (Map<String, Object> m : arr) {
-                boolean alive = Boolean.TRUE.equals(m.get("processAlive"));
-                boolean attached = Boolean.TRUE.equals(m.get("attached"));
-                String suffix = !alive ? " （业务未运行）" : (attached ? "" : " （未附加，执行 start 后可用）");
-                OUT.println("  " + padRight(String.valueOf(m.get("name")), nameW) + "  " + m.get("webConsoleUrl") + suffix);
-            }
+            if (arr.size() > disabled) {
+                OUT.println();
+                OUT.println("Web 控制台入口（Arthas 3.7.1 必须带 ?port=，否则前端默认连接 8563）");
+                for (Map<String, Object> m : arr) {
+                    if (Boolean.FALSE.equals(m.get("enabled"))) continue;
+                    boolean alive = Boolean.TRUE.equals(m.get("processAlive"));
+                    boolean attached = Boolean.TRUE.equals(m.get("attached"));
+                    String suffix = !alive ? " （业务未运行）" : (attached ? "" : " （未附加，执行 start 后可用）");
+                    OUT.println("  " + padRight(String.valueOf(m.get("name")), nameW) + "  " + m.get("webConsoleUrl") + suffix);
+                }
 
-            List<String[]> logRows = new ArrayList<String[]>();
-            String homePrefix = HOME.getAbsolutePath();
-            for (Map<String, Object> m : arr) {
-                String rel = m.get("log") == null ? "" : String.valueOf(m.get("log"));
-                if (!None(rel) && rel.startsWith(homePrefix)) {
-                    rel = rel.substring(homePrefix.length());
-                    while (rel.startsWith(File.separator) || rel.startsWith("/") || rel.startsWith("\\")) rel = rel.substring(1);
-                    rel = rel.replace('\\', '/');
+                List<String[]> logRows = new ArrayList<String[]>();
+                String homePrefix = HOME.getAbsolutePath();
+                for (Map<String, Object> m : arr) {
+                    if (Boolean.FALSE.equals(m.get("enabled"))) continue;
+                    String rel = m.get("log") == null ? "" : String.valueOf(m.get("log"));
+                    if (!None(rel) && rel.startsWith(homePrefix)) {
+                        rel = rel.substring(homePrefix.length());
+                        while (rel.startsWith(File.separator) || rel.startsWith("/") || rel.startsWith("\\")) rel = rel.substring(1);
+                        rel = rel.replace('\\', '/');
+                    }
+                    String info;
+                    if (m.get("logSizeBytes") != null) {
+                        String tm = m.get("logModifiedMillis") != null
+                                ? new SimpleDateFormat("MM-dd HH:mm:ss").format(new Date(((Number) m.get("logModifiedMillis")).longValue())) : "";
+                        info = humanSize(((Number) m.get("logSizeBytes")).longValue()) + "  最后写入 " + tm;
+                    } else {
+                        info = Boolean.TRUE.equals(m.get("processAlive")) ? "尚未生成" : "-";
+                    }
+                    logRows.add(new String[]{String.valueOf(m.get("name")), rel, info});
                 }
-                String info;
-                if (m.get("logSizeBytes") != null) {
-                    String tm = m.get("logModifiedMillis") != null
-                            ? new SimpleDateFormat("MM-dd HH:mm:ss").format(new Date(((Number) m.get("logModifiedMillis")).longValue())) : "";
-                    info = humanSize(((Number) m.get("logSizeBytes")).longValue()) + "  最后写入 " + tm;
-                } else {
-                    info = Boolean.TRUE.equals(m.get("processAlive")) ? "尚未生成" : "-";
+                if (!logRows.isEmpty()) {
+                    OUT.println();
+                    OUT.println("日志");
+                    int laW = 4, lpW = 4;
+                    for (String[] r : logRows) {
+                        laW = Math.max(laW, displayWidth(r[0]));
+                        lpW = Math.max(lpW, displayWidth(r[1]));
+                    }
+                    for (String[] r : logRows) {
+                        OUT.println("  " + padRight(r[0], laW) + "  " + padRight(r[1], lpW) + "  " + r[2]);
+                    }
                 }
-                logRows.add(new String[]{String.valueOf(m.get("name")), rel, info});
+            }
+            if (disabled > 0) {
+                StringBuilder names = new StringBuilder();
+                for (Target t : ts) {
+                    if (t.enabled) continue;
+                    if (names.length() > 0) names.append(", ");
+                    names.append(t.name);
+                }
+                OUT.println();
+                OUT.println("已禁用目标: " + names + "（profiles/<名称>.watchpoints #@enabled=false）");
             }
             OUT.println();
-            OUT.println("日志");
-            int laW = 4, lpW = 4;
-            for (String[] r : logRows) {
-                laW = Math.max(laW, displayWidth(r[0]));
-                lpW = Math.max(lpW, displayWidth(r[1]));
-            }
-            for (String[] r : logRows) {
-                OUT.println("  " + padRight(r[0], laW) + "  " + padRight(r[1], lpW) + "  " + r[2]);
-            }
-            OUT.println();
-            if (exp == 0) OUT.println("提示: 未发现正在运行的目标（配置的业务端口无进程监听）。");
+            if (exp == 0) OUT.println(disabled > 0
+                    ? "提示: 没有启用且运行中的目标（已禁用 " + disabled + " 个）。"
+                    : "提示: 未发现正在运行的目标（配置的业务端口无进程监听）。");
             else if (up < exp) OUT.println("提示: 已附加 " + up + "/" + exp + "，有目标未附加；执行 start 可附加。业务 JVM 重启/发版后需重新执行 start 或 restart。");
             else OUT.println("提示: 已附加 " + up + "/" + exp + "；业务 JVM 重启/发版后需重新执行 start 或 restart。");
         }
@@ -716,7 +779,14 @@ public class Monitor {
     }
 
     static int cmdOnce(List<String> pos) throws Exception {
-        Target t = (pos.isEmpty() || "all".equalsIgnoreCase(pos.get(0))) ? CFG.targets.get(0) : selectTarget(pos.get(0));
+        Target t;
+        if (pos.isEmpty() || "all".equalsIgnoreCase(pos.get(0))) {
+            t = null;
+            for (Target x : CFG.targets) if (x.enabled) { t = x; break; }
+            if (t == null) throw new MException("没有启用的监控目标（检查 profiles/*.watchpoints 的 #@enabled）", 1, JSON_OUT);
+        } else {
+            t = selectTarget(pos.get(0));
+        }
         TargetState st = inspect(t);
         if (st.pid <= 0 || !st.processAlive) throw new MException("[" + t.name + ":" + t.port + "] 进程不存在", 1, JSON_OUT);
         if (!st.jdk.toolsOk) throw new MException("未找到完整 JDK8(tools.jar): " + st.jdk.error, 1, JSON_OUT);
@@ -774,6 +844,7 @@ public class Monitor {
         sb.append("monitor.targets=");
         for (int i = 0; i < specs.size(); i++) { if (i > 0) sb.append(' '); sb.append(specs.get(i)[0]).append(':').append(specs.get(i)[1]); }
         sb.append("\n\n# Arthas 监听端口（每个目标不同；不写则由工具自动分配并校验冲突）\n");
+        Map<String, String> metaLines = new HashMap<String, String>();
         for (String[] sp : specs) {
             String name = sp[1];
             String pre = name.toUpperCase(Locale.ROOT).replace('-', '_').replace('.', '_');
@@ -781,6 +852,12 @@ public class Monitor {
             String hp = unquote(lp.getProperty(pre + "_HTTP_PORT", ""));
             if (!None(tp)) sb.append("target.").append(name).append(".arthas.telnetPort=").append(tp).append("\n");
             if (!None(hp)) sb.append("target.").append(name).append(".arthas.httpPort=").append(hp).append("\n");
+            StringBuilder meta = new StringBuilder();
+            meta.append("#@port=").append(sp[0]).append("\n");
+            if (!None(tp)) meta.append("#@telnetPort=").append(tp).append("\n");
+            if (!None(hp)) meta.append("#@httpPort=").append(hp).append("\n");
+            meta.append("#@enabled=true\n");
+            metaLines.put(name, meta.toString());
         }
         sb.append("\n# 采集参数\n");
         String v;
@@ -806,7 +883,11 @@ public class Monitor {
                 File pdir = new File(HOME, "profiles"); pdir.mkdirs();
                 for (File f : fs) {
                     if (f.isFile() && f.getName().endsWith(".watchpoints")) {
-                        Files.copy(f.toPath(), new File(pdir, f.getName()).toPath(), StandardCopyOption.REPLACE_EXISTING);
+                        String base = f.getName().substring(0, f.getName().length() - ".watchpoints".length());
+                        String txt = new String(Files.readAllBytes(f.toPath()), StandardCharsets.UTF_8);
+                        String meta = metaLines.get(base);
+                        if (meta != null && !txt.contains("#@port=")) txt = meta + txt;
+                        writeUtf8(new File(pdir, f.getName()), txt);
                         copied++;
                     }
                 }
@@ -1063,52 +1144,97 @@ public class Monitor {
             c.archiveKeep = intProp(p, "monitor.log.archiveKeep", 3);
 
             String raw = strProp(p, "monitor.targets", strProp(p, "MONITOR_TARGETS", ""));
+            File pdir = new File(c.profileDir);
+            if (!pdir.isAbsolute()) pdir = new File(HOME, c.profileDir);
             List<String> specs = new ArrayList<String>();
-            if (!None(raw)) {
-                for (String s : raw.trim().split("[\\s,]+")) if (!None(s)) specs.add(s);
-            } else {
-                String legacy = strProp(p, "ENABLED_TARGETS", "");
-                if (None(legacy)) legacy = "web jboss ws";
-                for (String t : legacy.trim().split("[\\s,]+")) {
-                    if (None(t)) continue;
-                    if ("web".equals(t)) specs.add("7950:web");
-                    else if ("jboss".equals(t)) specs.add("7940:jboss");
-                    else if ("ws".equals(t)) specs.add("7960:ws");
-                    else if (t.matches("\\d+")) specs.add(t + ":" + defaultName(Integer.parseInt(t)));
-                    else specs.add(t);
+            boolean autoMode = false;
+            if (None(raw) || "auto".equalsIgnoreCase(raw.trim()) || "*".equals(raw.trim())) {
+                // 自动发现：扫描 profiles/*.watchpoints（文件名即目标名，顶部 #@ 元数据声明端口/启用）
+                autoMode = true;
+                File[] fs = pdir.listFiles();
+                List<String> pnames = new ArrayList<String>();
+                if (fs != null) {
+                    for (File pf : fs) {
+                        if (!pf.isFile() || !pf.getName().endsWith(".watchpoints")) continue;
+                        String nm = pf.getName().substring(0, pf.getName().length() - ".watchpoints".length());
+                        if (!nm.matches("[A-Za-z0-9_.-]+")) throw new MException("profiles 下监控点文件名非法: " + pf.getName() + "（名称仅字母数字 _ . -）", 1, JSON_OUT);
+                        pnames.add(nm);
+                    }
                 }
+                Collections.sort(pnames);
+                for (String nm : pnames) specs.add("auto:" + nm);
+                if (specs.isEmpty()) throw new MException("monitor.targets=auto，但 " + pdir + " 下没有 *.watchpoints 文件", 1, JSON_OUT);
+            } else {
+                for (String sp0 : raw.trim().split("[\\s,]+")) if (!None(sp0)) specs.add(sp0);
+                if (specs.isEmpty()) throw new MException("monitor.targets 为空（可写 auto 自动发现 profiles/*.watchpoints）", 1, JSON_OUT);
             }
             Set<String> names = new HashSet<String>();
             List<Target> ts = new ArrayList<Target>();
             for (String sp : specs) {
-                String[] ps = sp.split(":", -1);
-                if (ps.length < 1 || !ps[0].matches("\\d+")) throw new MException("monitor.targets 格式错误: " + sp + "（应为 业务端口:名称[:profile]）", 1, JSON_OUT);
-                int port = Integer.parseInt(ps[0]);
-                if (port < 1 || port > 65535) throw new MException("非法端口: " + sp, 1, JSON_OUT);
-                String name = ps.length > 1 && !None(ps[1]) ? ps[1].trim() : defaultName(port);
-                String profile = ps.length > 2 && !None(ps[2]) ? ps[2].trim() : name;
-                if (!name.matches("[A-Za-z0-9_.-]+")) throw new MException("目标名称含非法字符: " + name + "（仅字母数字 _ . -）", 1, JSON_OUT);
+                String name, profile, portStr = null;
+                boolean auto = sp.startsWith("auto:");
+                if (auto) {
+                    name = sp.substring(5);
+                    profile = name;
+                } else {
+                    String[] ps = sp.split(":", -1);
+                    if (ps.length == 1 && !ps[0].matches("\\d+")) {
+                        // 只写名称：业务端口等取自 profiles/<名称>.watchpoints 元数据
+                        name = ps[0].trim();
+                        profile = name;
+                    } else {
+                        if (!ps[0].matches("\\d+")) throw new MException("monitor.targets 格式错误: " + sp + "（应为 业务端口:名称[:profile]，或 profiles 中的文件名称）", 1, JSON_OUT);
+                        portStr = ps[0].trim();
+                        name = ps.length > 1 && !None(ps[1]) ? ps[1].trim() : defaultName(Integer.parseInt(portStr));
+                        profile = ps.length > 2 && !None(ps[2]) ? ps[2].trim() : name;
+                    }
+                }
+                if (None(name) || !name.matches("[A-Za-z0-9_.-]+")) throw new MException("目标名称含非法字符: " + name + "（仅字母数字 _ . -）", 1, JSON_OUT);
+                if (!profile.matches("[A-Za-z0-9_.-]+")) throw new MException("profile 名称含非法字符: " + profile + "（仅字母数字 _ . -）", 1, JSON_OUT);
                 if (!names.add(name)) throw new MException("目标名称重复: " + name, 1, JSON_OUT);
+                File wp = resolve(new File(c.profileDir), profile + ".watchpoints");
+                if (!wp.isFile()) {
+                    File alt = new File(HOME, "conf/" + name + ".watchpoints");
+                    if (alt.isFile()) wp = alt;
+                }
+                if (auto && !wp.isFile()) throw new MException("缺少监控点文件: profiles/" + profile + ".watchpoints", 1, JSON_OUT);
+                ProfileMeta meta = wp.isFile() ? readProfileMeta(wp) : null;
+                int port = -1;
+                if (portStr != null) port = Integer.parseInt(portStr);
+                else if (meta != null && meta.port > 0) port = meta.port;
+                if (port <= 0) {
+                    throw new MException("目标 " + name + " 未配置业务端口：请在 profiles/" + profile + ".watchpoints 顶部添加 #@port=<业务端口>，或在 monitor.targets 中显式写 业务端口:" + name, 1, JSON_OUT);
+                }
+                if (port > 65535) throw new MException("非法端口: " + port + "（目标 " + name + "）", 1, JSON_OUT);
                 Target t = new Target();
                 t.port = port; t.name = name; t.profile = profile;
+                t.wpFile = wp;
+                if (meta != null) {
+                    t.telnetPort = meta.telnetPort;
+                    t.httpPort = meta.httpPort;
+                    t.enabled = meta.enabled;
+                    t.metaWarnings = meta.warns;
+                }
                 ts.add(t);
             }
-            if (ts.isEmpty()) throw new MException("monitor.targets 为空", 1, JSON_OUT);
-            // 显式端口
+            // 显式端口（monitor.properties 显式项覆盖 profile 元数据；仅启用目标参与分配与冲突校验）
             Set<Integer> used = new HashSet<Integer>();
-            for (Target t : ts) used.add(t.port);
             used.add(7949); used.add(7959); used.add(8787);
+            for (Target t : ts) if (t.enabled) used.add(t.port);
             for (Target t : ts) {
+                if (!t.enabled) continue;
                 String pre = t.name.toUpperCase(Locale.ROOT).replace('-', '_').replace('.', '_');
                 int tp = firstInt(p, new String[]{"target." + t.name + ".arthas.telnetPort", "target." + t.name + ".telnetPort", pre + "_TELNET_PORT"}, -1);
                 int hp = firstInt(p, new String[]{"target." + t.name + ".arthas.httpPort", "target." + t.name + ".httpPort", pre + "_HTTP_PORT"}, -1);
-                t.telnetPort = tp; t.httpPort = hp;
-                if (tp > 0) used.add(tp);
-                if (hp > 0) used.add(hp);
+                if (tp > 0) t.telnetPort = tp;
+                if (hp > 0) t.httpPort = hp;
+                if (t.telnetPort > 0) used.add(t.telnetPort);
+                if (t.httpPort > 0) used.add(t.httpPort);
             }
             // 自动分配缺失端口：3658 / 8563 起，避开已用与占用
             int nextTp = 3658, nextHp = 8563;
             for (Target t : ts) {
+                if (!t.enabled) continue;
                 if (t.telnetPort <= 0) {
                     while (used.contains(nextTp) || PortUtil.isListening("127.0.0.1", nextTp)) nextTp++;
                     t.telnetPort = nextTp; used.add(nextTp); nextTp++;
@@ -1118,11 +1244,14 @@ public class Monitor {
                     t.httpPort = nextHp; used.add(nextHp); nextHp++;
                 }
             }
-            // 冲突检查
+            // 冲突检查（启用目标）
             Set<Integer> arthasPorts = new HashSet<Integer>();
+            Set<Integer> bizPorts = new HashSet<Integer>();
+            for (Target t : ts) if (t.enabled) bizPorts.add(t.port);
             for (Target t : ts) {
+                if (!t.enabled) continue;
                 if (t.telnetPort == t.httpPort) throw new MException("目标 " + t.name + " 的 Arthas telnet/http 端口相同: " + t.telnetPort, 1, JSON_OUT);
-                if (t.telnetPort == t.port || t.httpPort == t.port) throw new MException("目标 " + t.name + " 的 Arthas 端口与业务端口冲突: " + t.port, 1, JSON_OUT);
+                if (bizPorts.contains(t.telnetPort) || bizPorts.contains(t.httpPort)) throw new MException("目标 " + t.name + " 的 Arthas 端口与业务端口冲突: telnet=" + t.telnetPort + " http=" + t.httpPort, 1, JSON_OUT);
                 if (!arthasPorts.add(t.telnetPort) || !arthasPorts.add(t.httpPort)) {
                     throw new MException("Arthas 端口在多个目标间重复，请为每个目标配置不同的 telnet/http 端口", 1, JSON_OUT);
                 }
@@ -1147,11 +1276,63 @@ public class Monitor {
         return new File(dir.isAbsolute() ? dir : new File(HOME, dir.getPath()), f.getPath());
     }
 
+    /** 读取 profiles/*.watchpoints 顶部的 #@key=value 元数据（业务端口 / Arthas 监听端口 / 是否启用） */
+    static ProfileMeta readProfileMeta(File f) {
+        ProfileMeta m = new ProfileMeta();
+        List<String> lines;
+        try { lines = Files.readAllLines(f.toPath(), StandardCharsets.UTF_8); }
+        catch (Exception e) { m.warns.add("读取元数据失败: " + e.getMessage()); return m; }
+        int no = 0;
+        for (String raw : lines) {
+            no++;
+            String line = raw.trim();
+            if (!line.startsWith("#@")) continue;
+            String body = line.substring(2).trim();
+            int eq = body.indexOf('=');
+            if (eq <= 0) { m.warns.add(f.getName() + " 第 " + no + " 行元数据指令格式错误（应为 #@key=value）: " + line); continue; }
+            String keyRaw = body.substring(0, eq).trim();
+            String key = keyRaw.toLowerCase(Locale.ROOT).replace("_", "").replace("-", "").replace(".", "");
+            String val = body.substring(eq + 1).trim();
+            int hash = val.indexOf('#');
+            if (hash >= 0) val = val.substring(0, hash).trim();
+            if ("port".equals(key) || "useport".equals(key) || "businessport".equals(key) || "serviceport".equals(key)) {
+                m.port = metaPort(f, no, keyRaw, val);
+            } else if ("telnetport".equals(key) || "arthastelnetport".equals(key)) {
+                m.telnetPort = metaPort(f, no, keyRaw, val);
+            } else if ("httpport".equals(key) || "arthashttpport".equals(key) || "webport".equals(key)) {
+                m.httpPort = metaPort(f, no, keyRaw, val);
+            } else if ("enabled".equals(key) || "enable".equals(key) || "active".equals(key)) {
+                String v = val.toLowerCase(Locale.ROOT);
+                if ("true".equals(v) || "1".equals(v) || "yes".equals(v) || "on".equals(v)) m.enabled = true;
+                else if ("false".equals(v) || "0".equals(v) || "no".equals(v) || "off".equals(v)) m.enabled = false;
+                else throw new MException(f.getName() + " 第 " + no + " 行 #@" + keyRaw + " 值非法: " + val + "（应为 true/false）", 1, JSON_OUT);
+            } else {
+                m.warns.add(f.getName() + " 第 " + no + " 行未知元数据指令 #@" + keyRaw + "（支持 port/telnetPort/httpPort/enabled），已忽略");
+            }
+        }
+        return m;
+    }
+
+    static int metaPort(File f, int lineNo, String key, String val) {
+        if (!val.matches("\\d{1,5}")) throw new MException(f.getName() + " 第 " + lineNo + " 行 #@" + key + " 端口非法: " + val + "（应为 1-65535）", 1, JSON_OUT);
+        int p = Integer.parseInt(val);
+        if (p < 1 || p > 65535) throw new MException(f.getName() + " 第 " + lineNo + " 行 #@" + key + " 端口超出范围: " + val + "（应为 1-65535）", 1, JSON_OUT);
+        return p;
+    }
+
     static final class Target {
         int port; String name; String profile;
         int telnetPort, httpPort;
+        boolean enabled = true;
+        List<String> metaWarnings = new ArrayList<String>();
         File wpFile; File logFile;
         public String toString() { return name + "(" + port + ")"; }
+    }
+
+    static final class ProfileMeta {
+        int port = -1, telnetPort = -1, httpPort = -1;
+        boolean enabled = true;
+        List<String> warns = new ArrayList<String>();
     }
 
     static final class WP {
@@ -1199,23 +1380,37 @@ public class Monitor {
     }
 
     static List<Target> selectTargets(List<String> pos) throws MException {
-        if (pos == null || pos.isEmpty()) return new ArrayList<Target>(CFG.targets);
+        return selectTargets(pos, false);
+    }
+
+    static List<Target> selectTargets(List<String> pos, boolean includeDisabled) throws MException {
         List<Target> out = new ArrayList<Target>();
+        boolean all = pos == null || pos.isEmpty();
+        if (all) {
+            for (Target t : CFG.targets) if (includeDisabled || t.enabled) out.add(t);
+            if (out.isEmpty()) throw new MException("没有启用的监控目标（检查 profiles/*.watchpoints 的 #@enabled）", 1, JSON_OUT);
+            return out;
+        }
         for (String a : pos) {
             if ("all".equalsIgnoreCase(a)) {
-                for (Target t : CFG.targets) if (!out.contains(t)) out.add(t);
+                for (Target t : CFG.targets) if ((includeDisabled || t.enabled) && !out.contains(t)) out.add(t);
                 continue;
             }
             Target t = findTarget(a);
             if (t == null) throw new MException("未知目标: " + a + "（可选: " + targetList() + "）", 1, JSON_OUT);
+            if (!t.enabled && !includeDisabled) {
+                throw new MException("目标 " + t.name + " 已禁用（profiles/" + t.profile + ".watchpoints #@enabled=false），未执行；如需启用请修改该文件元数据", 1, JSON_OUT);
+            }
             if (!out.contains(t)) out.add(t);
         }
+        if (out.isEmpty()) throw new MException("没有启用的监控目标（检查 profiles/*.watchpoints 的 #@enabled）", 1, JSON_OUT);
         return out;
     }
 
     static Target selectTarget(String a) throws MException {
         Target t = findTarget(a);
         if (t == null) throw new MException("未知目标: " + a + "（可选: " + targetList() + "）", 1, JSON_OUT);
+        if (!t.enabled) throw new MException("目标 " + t.name + " 已禁用（profiles/" + t.profile + ".watchpoints #@enabled=false），未执行；如需启用请修改该文件元数据", 1, JSON_OUT);
         return t;
     }
 
@@ -1228,7 +1423,11 @@ public class Monitor {
 
     static String targetList() {
         StringBuilder sb = new StringBuilder();
-        for (Target t : CFG.targets) { if (sb.length() > 0) sb.append(' '); sb.append(t.port).append(':').append(t.name); }
+        for (Target t : CFG.targets) {
+            if (!t.enabled) continue;
+            if (sb.length() > 0) sb.append(' ');
+            sb.append(t.port).append(':').append(t.name);
+        }
         return sb.toString();
     }
 
@@ -1243,12 +1442,13 @@ public class Monitor {
             m.put("name", target.name);
             m.put("port", target.port);
             m.put("profile", target.profile);
+            m.put("enabled", target.enabled);
             m.put("pid", pid > 0 ? pid : null);
             m.put("processAlive", processAlive);
             m.put("attached", attached);
-            m.put("telnetPort", target.telnetPort);
-            m.put("httpPort", target.httpPort);
-            m.put("webConsolePath", "/?port=" + target.httpPort);
+            m.put("telnetPort", target.telnetPort > 0 ? target.telnetPort : null);
+            m.put("httpPort", target.httpPort > 0 ? target.httpPort : null);
+            m.put("webConsolePath", target.httpPort > 0 ? "/?port=" + target.httpPort : null);
             m.put("watchpoints", target.wpFile == null ? null : target.wpFile.getAbsolutePath());
             m.put("log", target.logFile == null ? null : target.logFile.getAbsolutePath());
             if (jdk != null) {
@@ -1277,6 +1477,7 @@ public class Monitor {
         m.put("name", t.name);
         m.put("port", t.port);
         m.put("profile", t.profile);
+        m.put("enabled", t.enabled);
         m.put("pid", st.pid > 0 ? st.pid : null);
         m.put("telnetPort", t.telnetPort);
         m.put("httpPort", t.httpPort);
