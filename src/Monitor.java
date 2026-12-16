@@ -15,7 +15,7 @@ import java.util.zip.GZIPOutputStream;
  * 按需执行：discover / doctor / start / stop / restart / status / capture / once / validate / import-legacy
  */
 public class Monitor {
-    static final String VERSION = "1.0.1";
+    static final String VERSION = "1.0.2";
     static final boolean WIN = System.getProperty("os.name", "").toLowerCase(Locale.ROOT).contains("win");
     static File HOME;
     static Config CFG;
@@ -529,6 +529,8 @@ public class Monitor {
                 if (Boolean.TRUE.equals(m.get("processAlive"))) {
                     OUT.println("      PID: " + m.get("pid") + " (alive)");
                     OUT.println("      Arthas telnet 端口 " + m.get("telnetPort") + ": " + (Boolean.TRUE.equals(m.get("attached")) ? "监听中（agent 已加载）" : "未监听（未附加或已 stop）"));
+                    OUT.println("      Web 控制台: http://<主机>:" + m.get("httpPort") + m.get("webConsolePath") + (None(CFG.arthasUsername) ? "" : "（Basic Auth 用户 " + CFG.arthasUsername + "）")
+                            + "；必须带 ?port=" + m.get("httpPort") + "，否则 Arthas 3.7.1 前端默认连 8563");
                     if (m.get("logSizeBytes") != null) {
                         OUT.println("      日志: " + m.get("log") + " (" + humanSize(((Number) m.get("logSizeBytes")).longValue()) + ", 最后写入 " + m.get("logModified") + ")");
                     } else OUT.println("      日志: 尚未生成");
@@ -1117,6 +1119,7 @@ public class Monitor {
             m.put("attached", attached);
             m.put("telnetPort", target.telnetPort);
             m.put("httpPort", target.httpPort);
+            m.put("webConsolePath", "/?port=" + target.httpPort);
             m.put("watchpoints", target.wpFile == null ? null : target.wpFile.getAbsolutePath());
             m.put("log", target.logFile == null ? null : target.logFile.getAbsolutePath());
             if (jdk != null) {
@@ -1148,6 +1151,7 @@ public class Monitor {
         m.put("pid", st.pid > 0 ? st.pid : null);
         m.put("telnetPort", t.telnetPort);
         m.put("httpPort", t.httpPort);
+        m.put("webConsolePath", "/?port=" + t.httpPort);
         m.put("attached", st.attached);
         return m;
     }

@@ -1,4 +1,4 @@
-# arthas-monitor 1.0.1（Java 8 单 jar，Linux / Windows）
+# arthas-monitor 1.0.2（Java 8 单 jar，Linux / Windows）
 
 按业务监听端口发现 JVM，动态附加 Arthas 3.7.1，按 watchpoints 下发方法级性能监控（`monitor/trace/watch/stack`）。
 **按需执行的检测工具**：无常驻进程、不注册服务；附加后后台任务由目标 JVM 内的 Arthas 托管并持续写日志。业务 JVM 重启/发版后重新执行一次 `start` 即可。
@@ -61,6 +61,16 @@ bin\monitor.bat stop
 ```
 
 目标可写业务端口或名称（如 `7940` / `jboss`），省略表示全部。退出码：`0` 成功；`1` 失败；`2` status 部分附加。
+
+### Web 控制台访问
+
+多个目标时各目标的 Arthas HTTP 端口不同（由 `target.<名称>.arthas.httpPort` 分配）。**Arthas 3.7.1 控制台前端默认连接 8563 端口**（代码中硬编码，忽略地址栏里的端口），直接打开 `http://主机:8564/` 时页面实际连的是 `主机:8563` 上的目标，会看到错误 PID。必须显式带 `?port=` 查询参数：
+
+- web（httpPort=8563）：`http://<主机>:8563/`
+- jboss（httpPort=8564）：`http://<主机>:8564/?port=8564`
+- ws（httpPort=8565）：`http://<主机>:8565/?port=8565`
+
+启用 `arthas.username` / `arthas.password` 后，浏览器会弹出 Basic Auth 登录框（`401` + `WWW-Authenticate: Basic realm="arthas webconsole"`）；`status` 命令也会打印每个目标对应的控制台入口。
 
 ## 4. 配置（`conf/monitor.properties`）
 
