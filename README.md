@@ -1,4 +1,4 @@
-# arthas-monitor 1.0.0（Java 8 单 jar，Linux / Windows）
+# arthas-monitor 1.0.1（Java 8 单 jar，Linux / Windows）
 
 按业务监听端口发现 JVM，动态附加 Arthas 3.7.1，按 watchpoints 下发方法级性能监控（`monitor/trace/watch/stack`）。
 **按需执行的检测工具**：无常驻进程、不注册服务；附加后后台任务由目标 JVM 内的 Arthas 托管并持续写日志。业务 JVM 重启/发版后重新执行一次 `start` 即可。
@@ -10,7 +10,7 @@
 - 权限：
   - Linux：与目标 JVM 同用户执行；root 执行时按 `monitor.runAs` 自动 `su -` 切换到目标属主；
   - Windows：与目标 JVM 同用户，或管理员权限；端口发现用 `netstat -ano`，JDK 定位用 PowerShell/WMIC。
-- 路径建议不含空格；Arthas telnet/http 仅绑定 `127.0.0.1`。
+- 路径建议不含空格；Arthas 监听地址与登录认证由 `arthas.ip` / `arthas.username` / `arthas.password` 控制（默认配置为 `0.0.0.0` + `admin`，暴露到网络时请务必改密码并限制访问）。
 
 ## 2. 目录
 
@@ -77,6 +77,16 @@ bin\monitor.bat stop
 | `monitor.runAs` | - | Linux root 执行时切换到的目标 JVM 属主；Windows 忽略 |
 | `monitor.javaHome` | 自动 | 显式指定附着用 JDK；默认优先用目标进程自身的 java（`/proc/<pid>/exe` 或 Windows 进程路径） |
 | `monitor.log.*` | 30MB / 3000行 / 3份 | 日志超阈值时在未附加/停止状态下轮转 gzip 归档 |
+
+### Arthas 监听与认证
+
+| 配置 | 默认 | 说明 |
+|---|---|---|
+| `arthas.ip` | `127.0.0.1` | 附加时通过 `--target-ip` 下发；`0.0.0.0` 表示所有网卡可访问 Arthas |
+| `arthas.username` | 空 | 附加时通过 `--username` 下发，启用 Arthas 登录认证 |
+| `arthas.password` | 空 | 附加时通过 `--password` 下发；非空时建议同时配置用户名 |
+
+> 兼容 `monitor.arthas.ip` / `monitor.arthas.username` / `monitor.arthas.password` 别名；`arthas.localConnectionNonAuth=true`（Arthas 默认）时本机 127.0.0.1 连接免认证，远程连接需账号密码。
 
 兼容旧配置：`import-legacy <旧monitor.conf>` 会生成 `conf/monitor.properties` 并把同目录 `*.watchpoints` 复制到 `profiles/`。
 

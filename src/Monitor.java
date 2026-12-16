@@ -15,7 +15,7 @@ import java.util.zip.GZIPOutputStream;
  * 按需执行：discover / doctor / start / stop / restart / status / capture / once / validate / import-legacy
  */
 public class Monitor {
-    static final String VERSION = "1.0.0";
+    static final String VERSION = "1.0.1";
     static final boolean WIN = System.getProperty("os.name", "").toLowerCase(Locale.ROOT).contains("win");
     static File HOME;
     static Config CFG;
@@ -749,6 +749,7 @@ public class Monitor {
         args.add(boot.getAbsolutePath());
         args.add("--telnet-port"); args.add(String.valueOf(t.telnetPort));
         args.add("--http-port"); args.add(String.valueOf(t.httpPort));
+        addArthasBindArgs(args);
         args.add(String.valueOf(st.pid));
         ProcessBuilder pb = new ProcessBuilder(args);
         pb.directory(boot.getParentFile());
@@ -836,6 +837,12 @@ public class Monitor {
         return c;
     }
 
+    static void addArthasBindArgs(List<String> args) {
+        args.add("--target-ip"); args.add(CFG.arthasIp);
+        if (!None(CFG.arthasUsername)) { args.add("--username"); args.add(CFG.arthasUsername); }
+        if (!None(CFG.arthasPassword)) { args.add("--password"); args.add(CFG.arthasPassword); }
+    }
+
     static ExecResult runArthasOnce(Jdk jdk, int pid, Target t, String cmd, int timeoutSec) throws Exception {
         return runArthasOnceTimeout(jdk, pid, t, cmd, timeoutSec * 1000L);
     }
@@ -850,6 +857,7 @@ public class Monitor {
         args.add(boot.getAbsolutePath());
         args.add("--telnet-port"); args.add(String.valueOf(t.telnetPort));
         args.add("--http-port"); args.add(String.valueOf(t.httpPort));
+        addArthasBindArgs(args);
         args.add("-c"); args.add(cmd);
         args.add(String.valueOf(pid));
         ProcessBuilder pb = new ProcessBuilder(args);
@@ -891,6 +899,9 @@ public class Monitor {
         String excludeClassPattern = "*EnhancerBySpringCGLIB*";
         String runAs = "";
         String javaHome = "";
+        String arthasIp = "127.0.0.1";
+        String arthasUsername = "";
+        String arthasPassword = "";
         int waitSeconds = 90;
         long logMaxBytes = 30L * 1024 * 1024;
         int keepTailLines = 3000;
@@ -908,6 +919,10 @@ public class Monitor {
             c.excludeClassPattern = strProp(p, "monitor.excludeClassPattern", strProp(p, "EXCLUDE_CLASS_PATTERN", "*EnhancerBySpringCGLIB*"));
             c.runAs = strProp(p, "monitor.runAs", strProp(p, "RUN_AS_USER", ""));
             c.javaHome = strProp(p, "monitor.javaHome", strProp(p, "JAVA_HOME", ""));
+            c.arthasIp = strProp(p, "monitor.arthas.ip", strProp(p, "arthas.ip", "127.0.0.1"));
+            c.arthasUsername = strProp(p, "monitor.arthas.username", strProp(p, "arthas.username", ""));
+            c.arthasPassword = strProp(p, "monitor.arthas.password", strProp(p, "arthas.password", ""));
+            if (None(c.arthasIp)) c.arthasIp = "127.0.0.1";
             c.waitSeconds = intProp(p, "monitor.waitSeconds", 90);
             c.profileDir = strProp(p, "monitor.profileDir", "profiles");
             c.logDir = strProp(p, "monitor.logDir", "logs");
