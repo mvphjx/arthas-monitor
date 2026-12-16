@@ -66,9 +66,9 @@ bin\monitor.bat stop
 
 多个目标时各目标的 Arthas HTTP 端口不同（由 `target.<名称>.arthas.httpPort` 分配）。**Arthas 3.7.1 控制台前端默认连接 8563 端口**（代码中硬编码，忽略地址栏里的端口），直接打开 `http://主机:8564/` 时页面实际连的是 `主机:8563` 上的目标，会看到错误 PID。必须显式带 `?port=` 查询参数：
 
-- web（httpPort=8563）：`http://<主机>:8563/`
-- jboss（httpPort=8564）：`http://<主机>:8564/?port=8564`
-- ws（httpPort=8565）：`http://<主机>:8565/?port=8565`
+- web（httpPort=8550）：`http://<主机>:8550/?port=8550`
+- jboss（httpPort=8540）：`http://<主机>:8540/?port=8540`
+- ws（httpPort=8560）：`http://<主机>:8560/?port=8560`
 
 启用 `arthas.username` / `arthas.password` 后，浏览器会弹出 Basic Auth 登录框（`401` + `WWW-Authenticate: Basic realm="arthas webconsole"`）；`status` 命令也会打印每个目标对应的控制台入口。
 
