@@ -3,6 +3,8 @@
 按业务监听端口发现 JVM，动态附加 Arthas 3.7.1，按 watchpoints 下发方法级性能监控（`monitor/trace/watch/stack`）。
 **按需执行的检测工具**：无常驻进程、不注册服务；附加后后台任务由目标 JVM 内的 Arthas 托管并持续写日志。业务 JVM 重启/发版后重新执行一次 `start` 即可。
 
+> **发布与部署**：发布包放在 [GitHub Releases](https://github.com/mvphjx/arthas-monitor/releases)（不进 Git 仓库）；如何打包发布、下载校验、Linux/Windows 部署与升级回滚见 [DEPLOY.md](DEPLOY.md)。
+
 ## 1. 环境要求
 
 - 控制器：Java 8+（单 jar，零第三方依赖；随包 `lib/arthas/` 内置 Arthas 3.7.1 离线文件）。
