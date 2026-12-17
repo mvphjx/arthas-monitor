@@ -2,58 +2,12 @@
 #@telnetPort=3658
 #@httpPort=8550
 #@enabled=true
-# 以上 #@ 为 arthas-monitor 目标元数据：业务使用端口 / Arthas 监听端口 / 是否启用
+# Web Tomcat 监控点：类型|类全限定名|方法名|条件/参数|说明
 
-###############################################################################
-# Web Tomcat (abisweb) 监控点 —— 前端 HTTP 入口层
-# 格式：类型|类全限定名|方法名|条件/表达式|说明
-#   类型：monitor(周期统计耗时/次数/失败率) trace(慢调用逐层耗时) watch(入参/返回/异常) stack(调用栈)
-#   trace/watch 的条件支持 #cost>毫秒、params 等 OGNL 表达式
-#   monitor 的第 4 段是**额外参数**，用它单独指定统计周期：-c 120 = 每 120 秒打一次表。
-#     入口方法留空（用 conf/monitor.conf 的 MONITOR_INTERVAL=30）保证响应及时；
-#     子步骤 / 低频方法写 -c 60 或 -c 120，空表（total=0）会大幅减少，日志也涨得慢。
-#
-# 本文件含两组示例链路（都是现场真实业务，可直接照抄改类名做新场景）：
-#   A. 登录：LoginCtrl.doLogin
-#        -> UserLogin.login            (web_common/.../abisweb/abis/app/user/UserLogin.java)
-#        -> RmtOpiMgr.loginWithComputerInfo (abisapplib/.../lib/rmtopi/RmtOpiMgr.java)
-#        -> HSZJProxyApiUtil2.loginEx  (abisapilib/.../api/util/HSZJProxyApiUtil2.java)
-#        -> HSZJProxyApiUtil2.init()   (EJB 连接初始化，无显式超时点)
-#   B. 通用列表检索：CommonTableQueryCtrl.query      (POST /common/tablequery/query)
-#        -> SimpleTableSearchUtil.search            (searchByXml / searchBySql 分流)
-#        -> TableSearchUtil.searchByXml             (拼检索 XML + 调 EJB INetJDBCSearch.select)
-#
-# 注意：monitor 只对「agent 启动时已加载」的类生效。上面这些都是 Spring
-#       Controller / Bean，随应用启动即加载，所以可以直接监控；如果新增的是
-#       首次请求才加载的类，先在业务里跑一次再 restart 监控（或改用同链路上层已加载的类）。
-###############################################################################
-
-# ============ A. 登录链路 ============
-# 1) Web 登录入口 Controller —— 端到端耗时（前端体感值）
+# 登录链路
 monitor|com.hisign.pu.abis.web.login.ctrl.LoginCtrl|doLogin||登录入口 doLogin 周期统计
-# 2) 登录入口慢调用完整链路（超过阈值打印每一层耗时）
 trace|com.hisign.pu.abis.web.login.ctrl.LoginCtrl|doLogin|#cost>300|doLogin 慢调用完整链路
-# 3) SSO 单点登录入口
-monitor|com.hisign.pu.abis.web.login.ctrl.LoginCtrl|loginByServiceTicket||SSO 单点登录周期统计
-# 4) 前端用户缓存/会话写入（登录成功后 reload 用户缓存）
-monitor|com.hisign.pu.abis.abisweb.abis.app.user.UserLoginMgr|loginUser|-c 120|登录用户缓存 loginUser 周期统计
-# 5) 核心：EJB 代理登录（synchronized(this) 全局锁所在，历史故障放大点）
-monitor|com.hisign.pu.abis.api.util.HSZJProxyApiUtil2|loginEx|-c 120|EJB 代理登录 loginEx 周期统计
-# 6) 核心慢调用：loginEx 超阈值时打印链路（区分卡在 init / getServerRunInfo / 后端认证）
-trace|com.hisign.pu.abis.api.util.HSZJProxyApiUtil2|loginEx|#cost>500|loginEx 慢调用链路（EJB 卡点）
-# 7) EJB 连接初始化（private init，内部 getServerRunInfo 无超时）
-monitor|com.hisign.pu.abis.api.util.HSZJProxyApiUtil2|init|-c 120|EJB 初始化 init 周期统计
 
-# ============ B. 通用列表检索链路 ============
-# 8) 通用列表检索入口（所有前端列表页、云搜表格都走这个接口）
-monitor|com.hisign.pu.abis.web.common.ctrl.table.CommonTableQueryCtrl|query||通用列表检索 query 周期统计
-# 9) 检索入口慢调用链路（含前端参数校验、列/代码表翻译、调 EJB）
-trace|com.hisign.pu.abis.web.common.ctrl.table.CommonTableQueryCtrl|query|#cost>300|query 慢调用完整链路
-# 10) 检索主流程（search 里按参数分流 searchByXml / searchBySql）
-monitor|com.hisign.pu.abis.web.common.util.tbl.SimpleTableSearchUtil|search|-c 60|检索主流程 search 周期统计
-# 11) XML 检索（面向前端表格的通用检索，占绝大多数）
-monitor|com.hisign.pu.abis.web.common.util.tbl.SimpleTableSearchUtil|searchByXml|-c 60|XML 检索 searchByXml 周期统计
-# 12) Web -> EJB 的查询段（含拼 XML、EJB select 往返、结果集转表格数据）
-monitor|com.hisign.pu.abis.web.common.util.tbl.TableSearchUtil|searchByXml|-c 60|EJB 查询段 searchByXml 周期统计
-# 13) 查询段慢调用链路（定位是 EJB 慢还是列翻译/数据转换慢）
-trace|com.hisign.pu.abis.web.common.util.tbl.TableSearchUtil|searchByXml|#cost>300|查询段慢链路（EJB/翻译）
+# 通用列表检索链路
+monitor|com.hisign.pu.abis.web.common.util.tbl.TableSearchUtil|search|-c 60|EJB 查询段 searchByXml 周期统计
+trace|com.hisign.pu.abis.web.common.util.tbl.TableSearchUtil|search|#cost>300|查询段慢链路（EJB/翻译）

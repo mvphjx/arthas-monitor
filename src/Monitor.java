@@ -373,6 +373,8 @@ public class Monitor {
                 res.put("ok", false);
                 res.put("error", e.getMessage());
                 failed = true;
+                // 异常路径也要在 attach.log 留痕（如找不到 arthas-boot、watchpoints 校验失败等）
+                appendAttachError(t, "", e.getMessage());
             }
             results.add(res);
         }
@@ -450,6 +452,7 @@ public class Monitor {
                 if (!released) {
                     res.put("error", "stop 已执行但 telnet 端口 " + t.telnetPort + " 在等待时间内未释放");
                     failed = true;
+                    appendAttachError(t, "", (String) res.get("error"));
                 } else {
                     try { rotateIfNeeded(t); } catch (Exception ignored) {}
                 }
@@ -457,6 +460,7 @@ public class Monitor {
                 res.put("ok", false);
                 res.put("error", e.getMessage());
                 failed = true;
+                appendAttachError(t, "", e.getMessage());
             }
             results.add(res);
         }
@@ -924,6 +928,25 @@ public class Monitor {
         return st;
     }
 
+    /** 在 attach.log 末尾追加错误块：arthas 原始输出之外，把失败原因与诊断一并留存，避免日志看不到错误。 */
+    static void appendAttachError(Target t, String sessionOut, String error) {
+        try {
+            File f = new File(HOME, "run/" + t.name + ".attach.log");
+            String stamp = new SimpleDateFormat("yyyy-MM-dd HH:mm:ss").format(new Date());
+            StringBuilder sb = new StringBuilder();
+            sb.append("\n===== ").append(stamp).append(" ERROR target=").append(t.name)
+              .append(" port=").append(t.port).append(" =====\n");
+            sb.append("[ERROR] ").append(error == null ? "执行失败（无具体原因）" : error).append('\n');
+            String out = sessionOut == null ? "" : sessionOut;
+            if (out.contains("Try to attach process") && !out.contains("wiki ") && !out.contains("Arthas Server")) {
+                sb.append("[诊断] 附加进程卡在 \"Try to attach process\"：目标 JVM 可能长期无法到达安全点"
+                        + "（频繁 Full GC 或 Metaspace 接近上限）。请检查该 JVM 的 GC / 内存状况，"
+                        + "必要时重启该业务进程后再试。\n");
+            }
+            appendUtf8(f, sb.toString());
+        } catch (Exception ignored) {}
+    }
+
     static AttachOutcome attach(Target t, TargetState st, List<WP> wps) throws Exception {
         AttachOutcome o = new AttachOutcome();
         t.logFile.getParentFile().mkdirs();
@@ -1015,6 +1038,7 @@ public class Monitor {
         if (!o.ready) {
             o.ok = false;
             o.error = "附加后 " + CFG.waitSeconds + "s 内 Arthas telnet 端口 " + t.telnetPort + " 未监听（请查看 " + new File(HOME, "run/" + t.name + ".attach.log") + "）";
+            appendAttachError(t, out, o.error);
         } else o.ok = true;
         return o;
     }

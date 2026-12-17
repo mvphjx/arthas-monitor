@@ -2,48 +2,12 @@
 #@telnetPort=3659
 #@httpPort=8540
 #@enabled=true
-# 以上 #@ 为 arthas-monitor 目标元数据：业务使用端口 / Arthas 监听端口 / 是否启用
+# JBoss EAP 监控点：类型|类全限定名|方法名|条件/参数|说明
 
-###############################################################################
-# JBoss EAP (appsvr-ear) 监控点 —— 后端 EJB 层
-# 格式：类型|类全限定名|方法名|条件/表达式|说明
-#   monitor 的第 4 段是**额外参数**，用它单独指定统计周期：-c 120 = 每 120 秒打一次表。
-#     入口方法留空（用 conf/monitor.conf 的 MONITOR_INTERVAL=30）保证响应及时；
-#     子步骤 / 低频方法写 -c 60 或 -c 120，空表（total=0）会大幅减少，日志也涨得慢。
-#
-# 本文件含两组示例链路：
-#   A. 登录：SvrUserLogin.login(INetUserLogin EJB)
-#        -> BizUserLogin.login -> BizUserLogin._login（查用户/角色/权限/解密）
-#   B. 通用列表检索：SvrJDBCSearch.select(ILoginContext, searchTmpl)
-#        -> BizJDBCSearch.select            (拼 JDBCSearchFilter、加数据权限过滤)
-#        -> JDBCSearchImpl.select           (真正执行 SQL / Solr 查询)
-#
-# 关于重载：Arthas 的 monitor/trace 只能按「方法名」匹配，同名重载会一起统计
-#   （统计行里显示 methods 数）。这里是按业务入口选的：查询主入口是
-#   select(ILoginContext, searchTmpl)，DAO 主入口是 select(String / filter)。
-#
-# 关于「类未加载」：monitor 只对 attach 时已加载的类生效。BizUserLogin._login 属于
-#   用户认证 EJB，若监控启动时该 EJB 还没被调用过，Arthas 会报 Affect(class count: 0
-#   （monitor.sh start 结束时会汇总提示）。处理办法：先做一次登录，再
-#   monitor.sh restart —— 此时类已加载，监控点生效。
-###############################################################################
-
-# ============ A. 登录链路 ============
-# 1) 后端登录 EJB 入口 login —— 后端认证端到端耗时（真实路径，Web 端 loginEx 最终调它）
+# 登录链路
 monitor|com.hisign.pu.as.base.svr.impl.session.SvrUserLogin|login||后端 EJB login 周期统计
-# 2) 后端 login 慢调用链路（trace 会打印 login 内部完整调用树，含未单独监控的方法）
 trace|com.hisign.pu.as.base.svr.impl.session.SvrUserLogin|login|#cost>300|后端 login 慢调用链路
-# 3) 认证核心 _login（历史 15.6s 卡点：子方法约 20ms，其余为锁竞争 / EJB 实例池等待）
-trace|com.hisign.pu.as.user.biz.impl.BizUserLogin|_login|#cost>300|认证核心 _login 慢链路（定位卡点）
-# 4) 服务端 getServerRunInfo（历史证据：内存字段 getter，无 SQL，用来验证其不慢）
-monitor|com.hisign.pu.as.base.svr.impl.session.SvrAppServerInfoAccessor|getServerRunInfo|-c 120|服务端 getServerRunInfo 周期统计
 
-# ============ B. 通用列表检索链路 ============
-# 5) EJB 查询入口（Web / WS 的 INetJDBCSearch.select 都落到这里）
+# 通用列表检索链路
 monitor|com.hisign.pu.as.tmp.svr.impl.SvrJDBCSearch|select|-c 60|EJB 查询入口 select 周期统计
-# 6) EJB 查询入口慢调用链路（打印 拼模板 -> 拼过滤 -> 执行 SQL 的逐段耗时）
 trace|com.hisign.pu.as.tmp.svr.impl.SvrJDBCSearch|select|#cost>300|EJB 查询慢链路
-# 7) 业务层查询（buildFilterBySearchTmpl 解析检索模板、加数据权限过滤后转 DAO）
-monitor|com.hisign.pu.as.tmp.biz.impl.BizJDBCSearch|select|-c 60|业务层查询 select 周期统计
-# 8) DAO 层查询（真正下发数据库 / Solr 的 SQL 执行段）
-monitor|com.hisign.pu.as.base.dao.impl.tblq.JDBCSearchImpl|select|-c 60|DAO 查询执行 select 周期统计

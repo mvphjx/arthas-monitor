@@ -88,7 +88,7 @@ bin\monitor.bat stop
 
 启用 `arthas.username` / `arthas.password` 后，浏览器会弹出 Basic Auth 登录框（`401` + `WWW-Authenticate: Basic realm="arthas webconsole"`）；`status` 命令也会打印每个目标对应的控制台入口。
 
-`./bin/monitor.sh status` 输出示例：
+`./bin/monitor.sh status` 输出示例（三个目标均启用时；仓库默认 `ws` 为停用）：
 
 ```
 arthas-monitor 1.1.0  运行状态（按需执行，不常驻）
@@ -144,7 +144,7 @@ Web 控制台入口（Arthas 3.7.1 必须带 ?port=，否则前端默认连接 8
 
 ## 5. Watchpoints（由开发人员维护）
 
-`profiles/<profile>.watchpoints`：顶部用 `#@port=` / `#@telnetPort=` / `#@httpPort=` / `#@enabled=` 元数据声明目标信息（见上节）；监控点每行格式：
+`profiles/<profile>.watchpoints`：顶部用 `#@port=` / `#@telnetPort=` / `#@httpPort=` / `#@enabled=` 元数据声明目标信息（见上节）。仓库默认 `jboss`（7940）/ `web`（7950）启用，各含登录与通用检索两组核心监控点（4 条）；`ws`（7960）设 `#@enabled=false` 默认停用（保留 4 条，改为 `true` 即启用）。监控点每行格式：
 
 ```
 类型|类全限定名|方法名|条件/表达式|说明
